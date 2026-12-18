@@ -392,4 +392,602 @@
       </div>
 
       <div class="grid grid-cols-2 gap-2.5">
-        <button onclick="copyRecoveryLink()" class="py-3 rounded-xl b
+                <button onclick="copyRecoveryLink()" class="py-3 rounded-xl bg-rose-500 text-white font-bold text-xs shadow active:scale-95 transition">
+          🔗 複製專屬恢復連結
+        </button>
+        <button onclick="copyTokenOnly()" class="py-3 rounded-xl bg-amber-500 text-white font-bold text-xs shadow active:scale-95 transition">
+          📋 只複製憑證碼
+        </button>
+      </div>
+
+      <div class="pt-2 border-t border-stone-100 flex justify-between items-center">
+        <button onclick="logoutCurrentDevice()" class="text-xs text-red-500 font-medium hover:underline">
+          清除本機登入紀錄
+        </button>
+        <button onclick="closeTokenModal()" class="px-4 py-2 rounded-xl bg-stone-100 text-stone-700 text-xs font-bold">
+          關閉
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast 提示 -->
+  <div id="toast" class="hidden fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-5 py-2.5 rounded-full bg-stone-800/95 text-white text-xs font-bold shadow-lg whitespace-nowrap">
+  </div>
+
+  <script>
+    // =================================================================
+    // ⚙️ Supabase 專案設定（已填入完成）
+    // =================================================================
+    const SUPABASE_URL = 'https://tnmjrvmsbfgqhtlqqght.supabase.co';
+    const SUPABASE_ANON_KEY = 'sb_publishable_viF_QWGOdHqwPaBKITKQow_8CMZEyZf';
+
+    // =================================================================
+    // 狀態管理與初始化
+    // =================================================================
+    const STORAGE_KEY = 'anon_gift_exchange_sessions_v1';
+    const ACTIVE_ROOM_KEY = 'anon_gift_exchange_active_room_v1';
+
+    let supabaseClient = null;
+    let currentSession = null;
+    let currentState = null;
+    let pollTimer = null;
+    let colorMaskState = { 'wait-my-color': true, 'result-my-color': true };
+
+    function isConfigured() {
+      return (
+        SUPABASE_URL &&
+        SUPABASE_ANON_KEY &&
+        !SUPABASE_URL.includes('YOUR_PROJECT_ID') &&
+        !SUPABASE_ANON_KEY.includes('YOUR_SUPABASE_ANON_KEY')
+      );
+    }
+
+    function initSupabase() {
+      if (!isConfigured()) {
+        document.getElementById('config-warning').classList.remove('hidden');
+        return false;
+      }
+      supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+        auth: { persistSession: false, autoRefreshToken: false }
+      });
+      return true;
+    }
+
+    function loadSessionsMap() {
+      try {
+        return JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+      } catch {
+        return {};
+      }
+    }
+
+    function saveSession(roomCode, memberToken) {
+      const code = roomCode.toUpperCase();
+      const map = loadSessionsMap();
+      map[code] = memberToken;
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(map));
+      localStorage.setItem(ACTIVE_ROOM_KEY, code);
+      currentSession = { roomCode: code, memberToken };
+    }
+
+    function getSavedActiveSession() {
+      const activeCode = localStorage.getItem(ACTIVE_ROOM_KEY);
+      const map = loadSessionsMap();
+      if (activeCode && map[activeCode]) {
+        return { roomCode: activeCode, memberToken: map[activeCode] };
+      }
+      return null;
+    }
+
+    function clearActiveSession() {
+      if (currentSession) {
+        const map = loadSessionsMap();
+        delete map[currentSession.roomCode];
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(map));
+      }
+      localStorage.removeItem(ACTIVE_ROOM_KEY);
+      currentSession = null;
+      currentState = null;
+    }
+
+    // =================================================================
+    // UI 輔助函數
+    // =================================================================
+    function showAlert(message, type = 'error') {
+      const el = document.getElementById('alert-box');
+      el.textContent = message;
+      el.classList.remove('hidden', 'bg-red-50', 'text-red-700', 'border-red-200', 'bg-emerald-50', 'text-emerald-700', 'border-emerald-200', 'border');
+      if (type === 'success') {
+        el.classList.add('bg-emerald-50', 'text-emerald-700', 'border', 'border-emerald-200');
+      } else {
+        el.classList.add('bg-red-50', 'text-red-700', 'border', 'border-red-200');
+      }
+    }
+
+    function clearAlert() {
+      document.getElementById('alert-box').classList.add('hidden');
+    }
+
+    let toastTimer = null;
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.remove('hidden');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.add('hidden'), 2400);
+    }
+
+    function setButtonLoading(btnId, isLoading, loadingText, defaultHtml) {
+      const btn = document.getElementById(btnId);
+      if (!btn) return;
+      btn.disabled = isLoading;
+      btn.classList.toggle('opacity-60', isLoading);
+      btn.classList.toggle('cursor-not-allowed', isLoading);
+      if (isLoading) {
+        btn.dataset.orig = btn.innerHTML;
+        btn.textContent = loadingText;
+      } else {
+        btn.innerHTML = defaultHtml || btn.dataset.orig || btn.innerHTML;
+      }
+    }
+
+    const ALL_VIEWS = [
+      'home', 'join', 'recover',
+      'waiting-members', 'color-setup', 'waiting-colors',
+      'ready-draw', 'result'
+    ];
+
+    function showView(viewName) {
+      clearAlert();
+      ALL_VIEWS.forEach(v => {
+        document.getElementById(`view-${v}`).classList.toggle('hidden', v !== viewName);
+      });
+
+      const inRoom = ['waiting-members', 'color-setup', 'waiting-colors', 'ready-draw', 'result'].includes(viewName);
+      document.getElementById('room-header').classList.toggle('hidden', !inRoom);
+
+      if (viewName === 'home') {
+        stopPolling();
+        updateHomeResumeCard();
+      }
+    }
+
+    function goHomeView() {
+      showView('home');
+    }
+
+    function updateHomeResumeCard() {
+      const saved = getSavedActiveSession();
+      const card = document.getElementById('resume-card');
+      if (saved) {
+        document.getElementById('resume-room-code').textContent = saved.roomCode;
+        card.classList.remove('hidden');
+      } else {
+        card.classList.add('hidden');
+      }
+    }
+
+    function updateStepIndicator(state) {
+      const s1 = document.getElementById('step-1');
+      const s2 = document.getElementById('step-2');
+      const s3 = document.getElementById('step-3');
+
+      const reset = (el) => {
+        el.className = 'py-1 rounded-full bg-stone-200 text-stone-500';
+      };
+      const active = (el) => {
+        el.className = 'py-1 rounded-full bg-rose-500 text-white shadow-sm';
+      };
+      const done = (el) => {
+        el.className = 'py-1 rounded-full bg-emerald-100 text-emerald-700';
+      };
+
+      reset(s1); reset(s2); reset(s3);
+      if (state.status === 'waiting_members') {
+        active(s1);
+      } else if (state.status === 'collecting_colors') {
+        done(s1); active(s2);
+      } else if (state.status === 'ready') {
+        done(s1); done(s2); active(s3);
+      }
+    }
+
+    function renderSlots(containerId, filledCount, doneIcon, waitIcon, doneText, waitText) {
+      const container = document.getElementById(containerId);
+      container.innerHTML = '';
+      for (let i = 0; i < 3; i++) {
+        const isDone = i < filledCount;
+        const card = document.createElement('div');
+        card.className = isDone
+          ? 'rounded-2xl py-3 px-2 bg-emerald-50 border border-emerald-200 text-emerald-700'
+          : 'rounded-2xl py-3 px-2 bg-stone-50 border border-dashed border-stone-300 text-stone-400';
+
+        const iconDiv = document.createElement('div');
+        iconDiv.className = 'text-2xl mb-1';
+        iconDiv.textContent = isDone ? doneIcon : waitIcon;
+
+        const labelDiv = document.createElement('div');
+        labelDiv.className = 'text-[11px] font-bold';
+        labelDiv.textContent = isDone ? doneText : waitText;
+
+        card.appendChild(iconDiv);
+        card.appendChild(labelDiv);
+        container.appendChild(card);
+      }
+    }
+
+    function renderRoomState(state) {
+      currentState = state;
+      document.getElementById('header-room-code').textContent = state.room_code;
+      updateStepIndicator(state);
+
+      if (state.status === 'waiting_members') {
+        document.getElementById('wait-room-code').textContent = state.room_code;
+        document.getElementById('wait-member-count').textContent = state.member_count;
+        renderSlots('member-slots', state.member_count, '🎁', '⏳', '已加入', '等待中');
+        showView('waiting-members');
+        startPolling();
+        return;
+      }
+
+      if (state.status === 'collecting_colors') {
+        if (!state.has_submitted) {
+          showView('color-setup');
+          stopPolling();
+        } else {
+          document.getElementById('wait-submitted-count').textContent = state.submitted_count;
+          renderColorMaskedText('wait-my-color', state.my_color);
+          renderSlots('color-slots', state.submitted_count, '✅', '🎨', '已完成', '思考中');
+          showView('waiting-colors');
+          startPolling();
+        }
+        return;
+      }
+
+      if (state.status === 'ready') {
+        if (!state.has_drawn) {
+          showView('ready-draw');
+          stopPolling();
+        } else {
+          document.getElementById('result-drawn-color').textContent = state.my_drawn_color;
+          document.getElementById('result-drawn-count').textContent = state.drawn_count;
+          renderColorMaskedText('result-my-color', state.my_color);
+          showView('result');
+          if (state.drawn_count < 3) {
+            startPolling();
+          } else {
+            stopPolling();
+          }
+        }
+      }
+    }
+
+    function renderColorMaskedText(elementId, realColor) {
+      const el = document.getElementById(elementId);
+      if (!el) return;
+      el.textContent = colorMaskState[elementId] ? '••••••' : (realColor || '');
+    }
+
+    function toggleMyColorMask(elementId) {
+      colorMaskState[elementId] = !colorMaskState[elementId];
+      if (currentState) {
+        renderColorMaskedText(elementId, currentState.my_color);
+      }
+    }
+
+    function fillSuggestion(colorName) {
+      const input = document.getElementById('input-color');
+      input.value = colorName;
+      updateCharCount();
+      input.focus();
+    }
+
+    function updateCharCount() {
+      const input = document.getElementById('input-color');
+      document.getElementById('color-char-count').textContent = `${input.value.trim().length} / 20`;
+    }
+    // =================================================================
+    // 伺服器 RPC 呼叫
+    // =================================================================
+    async function handleCreateRoom() {
+      if (!supabaseClient) return showAlert('請先設定 Supabase 連線金鑰。');
+      clearAlert();
+      setButtonLoading('btn-create-room', true, '建立房間中...');
+      try {
+        const { data, error } = await supabaseClient.rpc('create_room');
+        if (error) throw error;
+        saveSession(data.room_code, data.member_token);
+        renderRoomState(data.state);
+        showToast('🎉 房間建立成功！');
+      } catch (err) {
+        showAlert(err.message || '建立房間失敗，請稍後再試。');
+      } finally {
+        setButtonLoading('btn-create-room', false);
+      }
+    }
+
+    async function handleJoinRoom() {
+      if (!supabaseClient) return showAlert('請先設定 Supabase 連線金鑰。');
+      clearAlert();
+      const code = document.getElementById('input-join-code').value.trim().toUpperCase();
+      if (code.length < 4) {
+        return showAlert('請輸入完整的 6 碼房間代碼。');
+      }
+
+      const savedMap = loadSessionsMap();
+      if (savedMap[code]) {
+        saveSession(code, savedMap[code]);
+        await syncState(true);
+        showToast('已自動恢復你在這個房間的狀態');
+        return;
+      }
+
+      setButtonLoading('btn-join-submit', true, '加入房間中...');
+      try {
+        const { data, error } = await supabaseClient.rpc('join_room', { p_room_code: code });
+        if (error) throw error;
+        saveSession(data.room_code, data.member_token);
+        renderRoomState(data.state);
+        showToast('🎊 成功加入房間！');
+      } catch (err) {
+        showAlert(err.message || '加入房間失敗。');
+      } finally {
+        setButtonLoading('btn-join-submit', false);
+      }
+    }
+
+    async function handleRecoverRoom() {
+      if (!supabaseClient) return showAlert('請先設定 Supabase 連線金鑰。');
+      clearAlert();
+      const code = document.getElementById('input-recover-code').value.trim().toUpperCase();
+      const token = document.getElementById('input-recover-token').value.trim();
+      if (!code || !token) {
+        return showAlert('請填寫房間代碼與私人憑證。');
+      }
+
+      setButtonLoading('btn-recover-submit', true, '驗證中...');
+      try {
+        const { data, error } = await supabaseClient.rpc('get_room_state', {
+          p_room_code: code,
+          p_token: token
+        });
+        if (error) throw error;
+        saveSession(code, token);
+        renderRoomState(data);
+        showToast('✅ 已成功恢復你的房間狀態！');
+      } catch (err) {
+        showAlert(err.message || '驗證失敗，請確認房間代碼與私人憑證是否正確。');
+      } finally {
+        setButtonLoading('btn-recover-submit', false);
+      }
+    }
+
+    async function handleSubmitColor() {
+      if (!supabaseClient || !currentSession) return;
+      clearAlert();
+      const rawColor = document.getElementById('input-color').value.trim();
+      if (!rawColor) {
+        return showAlert('請輸入顏色名稱，不能留白喔！');
+      }
+      if (rawColor.length > 20) {
+        return showAlert('顏色名稱請控制在 20 個字以內。');
+      }
+
+      const confirmed = window.confirm(`確定要送出「${rawColor}」嗎？\n\n送出後就無法修改囉！`);
+      if (!confirmed) return;
+
+      setButtonLoading('btn-submit-color', true, '加密送出中...');
+      try {
+        const { data, error } = await supabaseClient.rpc('submit_color', {
+          p_room_code: currentSession.roomCode,
+          p_token: currentSession.memberToken,
+          p_color: rawColor
+        });
+        if (error) throw error;
+        document.getElementById('input-color').value = '';
+        renderRoomState(data);
+        showToast('🎨 顏色已安全送出！');
+      } catch (err) {
+        showAlert(err.message || '送出顏色失敗，請重試。');
+      } finally {
+        setButtonLoading('btn-submit-color', false);
+      }
+    }
+
+    async function handleDrawColor() {
+      if (!supabaseClient || !currentSession) return;
+      clearAlert();
+      const giftIcon = document.getElementById('draw-gift-icon');
+      giftIcon.classList.remove('animate-float');
+      giftIcon.classList.add('animate-shake');
+      setButtonLoading('btn-start-draw', true, '正在拆開神秘禮物...');
+
+      try {
+        const [rpcRes] = await Promise.all([
+          supabaseClient.rpc('draw_color', {
+            p_room_code: currentSession.roomCode,
+            p_token: currentSession.memberToken
+          }),
+          new Promise(resolve => setTimeout(resolve, 1000))
+        ]);
+        if (rpcRes.error) throw rpcRes.error;
+        renderRoomState(rpcRes.data);
+        showToast('🎁 抽籤完成！');
+      } catch (err) {
+        showAlert(err.message || '抽籤失敗，請稍後再試。');
+      } finally {
+        giftIcon.classList.remove('animate-shake');
+        giftIcon.classList.add('animate-float');
+        setButtonLoading('btn-start-draw', false);
+      }
+    }
+
+    async function syncState(showFeedback = false) {
+      if (!supabaseClient || !currentSession) return;
+      try {
+        const { data, error } = await supabaseClient.rpc('get_room_state', {
+          p_room_code: currentSession.roomCode,
+          p_token: currentSession.memberToken
+        });
+        if (error) throw error;
+        renderRoomState(data);
+        if (showFeedback) showToast('狀態已更新');
+      } catch (err) {
+        stopPolling();
+        showAlert(err.message || '無法取得房間狀態。');
+      }
+    }
+
+    async function resumeSavedRoom() {
+      const saved = getSavedActiveSession();
+      if (!saved) return;
+      currentSession = saved;
+      await syncState(false);
+    }
+
+    // =================================================================
+    // 自動輪詢（背景分頁自動暫停省電）
+    // =================================================================
+    function startPolling() {
+      if (pollTimer) return;
+      pollTimer = setInterval(() => {
+        if (!document.hidden && currentSession) {
+          syncState(false);
+        }
+      }, 2500);
+    }
+
+    function stopPolling() {
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    }
+
+    // =================================================================
+    // 複製與憑證 Modal
+    // =================================================================
+    async function copyText(text, successMsg) {
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast(successMsg);
+      } catch {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        showToast(successMsg);
+      }
+    }
+
+    function getBaseUrl() {
+      return `${window.location.origin}${window.location.pathname}`;
+    }
+
+    function copyRoomCode() {
+      if (!currentSession) return;
+      copyText(currentSession.roomCode, `已複製房間代碼：${currentSession.roomCode}`);
+    }
+
+    function copyInviteLink() {
+      if (!currentSession) return;
+      const url = `${getBaseUrl()}?room=${encodeURIComponent(currentSession.roomCode)}`;
+      copyText(url, '已複製邀請連結，快傳給另外兩位朋友！');
+    }
+
+    function openTokenModal() {
+      if (!currentSession) return;
+      document.getElementById('modal-room-code').textContent = currentSession.roomCode;
+      document.getElementById('modal-token').textContent = currentSession.memberToken;
+      document.getElementById('token-modal').classList.remove('hidden');
+    }
+
+    function closeTokenModal() {
+      document.getElementById('token-modal').classList.add('hidden');
+    }
+
+    function copyRecoveryLink() {
+      if (!currentSession) return;
+      const url = `${getBaseUrl()}?room=${encodeURIComponent(currentSession.roomCode)}#token=${encodeURIComponent(currentSession.memberToken)}`;
+      copyText(url, '已複製專屬恢復連結（請私密保存，勿傳給朋友）');
+    }
+
+    function copyTokenOnly() {
+      if (!currentSession) return;
+      copyText(currentSession.memberToken, '已複製 64 碼私人憑證');
+    }
+
+    function logoutCurrentDevice() {
+      const ok = window.confirm('確定要清除本機的房間登入紀錄嗎？\n\n如果還沒備份「私人憑證」，清除後將無法再次查回抽籤結果！');
+      if (!ok) return;
+      closeTokenModal();
+      stopPolling();
+      clearActiveSession();
+      showView('home');
+      showToast('已清除本機紀錄');
+    }
+
+    // =================================================================
+    // 頁面啟動與網址參數處理
+    // =================================================================
+    document.getElementById('input-color').addEventListener('input', updateCharCount);
+    document.getElementById('input-join-code').addEventListener('input', (e) => {
+      e.target.value = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    });
+
+    window.addEventListener('DOMContentLoaded', async () => {
+      const ready = initSupabase();
+      updateHomeResumeCard();
+      if (!ready) return;
+
+      const params = new URLSearchParams(window.location.search);
+      const urlRoom = (params.get('room') || '').trim().toUpperCase();
+      const hashMatch = window.location.hash.match(/token=([a-fA-F0-9]+)/);
+      const hashToken = hashMatch ? hashMatch[1] : null;
+
+      if (urlRoom && hashToken) {
+        history.replaceState(null, '', window.location.pathname);
+        currentSession = { roomCode: urlRoom, memberToken: hashToken };
+        try {
+          const { data, error } = await supabaseClient.rpc('get_room_state', {
+            p_room_code: urlRoom,
+            p_token: hashToken
+          });
+          if (error) throw error;
+          saveSession(urlRoom, hashToken);
+          renderRoomState(data);
+          showToast('🔐 已透過恢復連結登入房間！');
+        } catch (err) {
+          currentSession = null;
+          showView('home');
+          showAlert(err.message || '恢復連結無效。');
+        }
+        return;
+      }
+
+      if (urlRoom) {
+        history.replaceState(null, '', window.location.pathname);
+        const savedMap = loadSessionsMap();
+        if (savedMap[urlRoom]) {
+          saveSession(urlRoom, savedMap[urlRoom]);
+          await syncState(false);
+        } else {
+          document.getElementById('input-join-code').value = urlRoom;
+          showView('join');
+        }
+        return;
+      }
+
+      const active = getSavedActiveSession();
+      if (active) {
+        currentSession = active;
+        await syncState(false);
+      }
+    });
+  </script>
+</body>
+</html>
+
