@@ -392,4 +392,299 @@
       </div>
 
       <div class="grid grid-cols-2 gap-2.5">
-        
+                <button onclick="copyRecoveryLink()" class="py-3 rounded-xl bg-rose-500 text-white font-bold text-xs shadow active:scale-95 transition">
+          🔗 複製專屬恢復連結
+        </button>
+        <button onclick="copyTokenOnly()" class="py-3 rounded-xl bg-amber-500 text-white font-bold text-xs shadow active:scale-95 transition">
+          📋 只複製憑證碼
+        </button>
+      </div>
+
+      <div class="pt-2 border-t border-stone-100 flex justify-between items-center">
+        <button onclick="logoutCurrentDevice()" class="text-xs text-red-500 font-medium hover:underline">
+          清除本機登入紀錄
+        </button>
+        <button onclick="closeTokenModal()" class="px-4 py-2 rounded-xl bg-stone-100 text-stone-700 text-xs font-bold">
+          關閉
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast 提示 -->
+  <div id="toast" class="hidden fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-5 py-2.5 rounded-full bg-stone-800/95 text-white text-xs font-bold shadow-lg whitespace-nowrap">
+  </div>
+
+  <script>
+    // =================================================================
+    // ⚙️ Supabase 專案設定（已填入完成）
+    // =================================================================
+    const SUPABASE_URL = 'https://tnmjrvmsbfgqhtlqqght.supabase.co';
+    const SUPABASE_ANON_KEY = 'sb_publishable_viF_QWGOdHqwPaBKITKQow_8CMZEyZf';
+
+    // =================================================================
+    // 狀態管理與初始化
+    // =================================================================
+    const STORAGE_KEY = 'anon_gift_exchange_sessions_v1';
+    const ACTIVE_ROOM_KEY = 'anon_gift_exchange_active_room_v1';
+
+    let supabaseClient = null;
+    let currentSession = null;
+    let currentState = null;
+    let pollTimer = null;
+    let colorMaskState = { 'wait-my-color': true, 'result-my-color': true };
+
+    function isConfigured() {
+      return (
+        SUPABASE_URL &&
+        SUPABASE_ANON_KEY &&
+        !SUPABASE_URL.includes('YOUR_PROJECT_ID') &&
+        !SUPABASE_ANON_KEY.includes('YOUR_SUPABASE_ANON_KEY')
+      );
+    }
+
+    function initSupabase() {
+      if (!isConfigured()) {
+        document.getElementById('config-warning').classList.remove('hidden');
+        return false;
+      }
+      supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+        auth: { persistSession: false, autoRefreshToken: false }
+      });
+      return true;
+    }
+
+    function loadSessionsMap() {
+      try {
+        return JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+      } catch {
+        return {};
+      }
+    }
+
+    function saveSession(roomCode, memberToken) {
+      const code = roomCode.toUpperCase();
+      const map = loadSessionsMap();
+      map[code] = memberToken;
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(map));
+      localStorage.setItem(ACTIVE_ROOM_KEY, code);
+      currentSession = { roomCode: code, memberToken };
+    }
+
+    function getSavedActiveSession() {
+      const activeCode = localStorage.getItem(ACTIVE_ROOM_KEY);
+      const map = loadSessionsMap();
+      if (activeCode && map[activeCode]) {
+        return { roomCode: activeCode, memberToken: map[activeCode] };
+      }
+      return null;
+    }
+
+    function clearActiveSession() {
+      if (currentSession) {
+        const map = loadSessionsMap();
+        delete map[currentSession.roomCode];
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(map));
+      }
+      localStorage.removeItem(ACTIVE_ROOM_KEY);
+      currentSession = null;
+      currentState = null;
+    }
+
+    // =================================================================
+    // UI 輔助函數
+    // =================================================================
+    function showAlert(message, type = 'error') {
+      const el = document.getElementById('alert-box');
+      el.textContent = message;
+      el.classList.remove('hidden', 'bg-red-50', 'text-red-700', 'border-red-200', 'bg-emerald-50', 'text-emerald-700', 'border-emerald-200', 'border');
+      if (type === 'success') {
+        el.classList.add('bg-emerald-50', 'text-emerald-700', 'border', 'border-emerald-200');
+      } else {
+        el.classList.add('bg-red-50', 'text-red-700', 'border', 'border-red-200');
+      }
+    }
+
+    function clearAlert() {
+      document.getElementById('alert-box').classList.add('hidden');
+    }
+
+    let toastTimer = null;
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.remove('hidden');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.add('hidden'), 2400);
+    }
+
+    function setButtonLoading(btnId, isLoading, loadingText, defaultHtml) {
+      const btn = document.getElementById(btnId);
+      if (!btn) return;
+      btn.disabled = isLoading;
+      btn.classList.toggle('opacity-60', isLoading);
+      btn.classList.toggle('cursor-not-allowed', isLoading);
+      if (isLoading) {
+        btn.dataset.orig = btn.innerHTML;
+        btn.textContent = loadingText;
+      } else {
+        btn.innerHTML = defaultHtml || btn.dataset.orig || btn.innerHTML;
+      }
+    }
+
+    const ALL_VIEWS = [
+      'home', 'join', 'recover',
+      'waiting-members', 'color-setup', 'waiting-colors',
+      'ready-draw', 'result'
+    ];
+
+    function showView(viewName) {
+      clearAlert();
+      ALL_VIEWS.forEach(v => {
+        document.getElementById(`view-${v}`).classList.toggle('hidden', v !== viewName);
+      });
+
+      const inRoom = ['waiting-members', 'color-setup', 'waiting-colors', 'ready-draw', 'result'].includes(viewName);
+      document.getElementById('room-header').classList.toggle('hidden', !inRoom);
+
+      if (viewName === 'home') {
+        stopPolling();
+        updateHomeResumeCard();
+      }
+    }
+
+    function goHomeView() {
+      showView('home');
+    }
+
+    function updateHomeResumeCard() {
+      const saved = getSavedActiveSession();
+      const card = document.getElementById('resume-card');
+      if (saved) {
+        document.getElementById('resume-room-code').textContent = saved.roomCode;
+        card.classList.remove('hidden');
+      } else {
+        card.classList.add('hidden');
+      }
+    }
+
+    function updateStepIndicator(state) {
+      const s1 = document.getElementById('step-1');
+      const s2 = document.getElementById('step-2');
+      const s3 = document.getElementById('step-3');
+
+      const reset = (el) => {
+        el.className = 'py-1 rounded-full bg-stone-200 text-stone-500';
+      };
+      const active = (el) => {
+        el.className = 'py-1 rounded-full bg-rose-500 text-white shadow-sm';
+      };
+      const done = (el) => {
+        el.className = 'py-1 rounded-full bg-emerald-100 text-emerald-700';
+      };
+
+      reset(s1); reset(s2); reset(s3);
+      if (state.status === 'waiting_members') {
+        active(s1);
+      } else if (state.status === 'collecting_colors') {
+        done(s1); active(s2);
+      } else if (state.status === 'ready') {
+        done(s1); done(s2); active(s3);
+      }
+    }
+
+    function renderSlots(containerId, filledCount, doneIcon, waitIcon, doneText, waitText) {
+      const container = document.getElementById(containerId);
+      container.innerHTML = '';
+      for (let i = 0; i < 3; i++) {
+        const isDone = i < filledCount;
+        const card = document.createElement('div');
+        card.className = isDone
+          ? 'rounded-2xl py-3 px-2 bg-emerald-50 border border-emerald-200 text-emerald-700'
+          : 'rounded-2xl py-3 px-2 bg-stone-50 border border-dashed border-stone-300 text-stone-400';
+
+        const iconDiv = document.createElement('div');
+        iconDiv.className = 'text-2xl mb-1';
+        iconDiv.textContent = isDone ? doneIcon : waitIcon;
+
+        const labelDiv = document.createElement('div');
+        labelDiv.className = 'text-[11px] font-bold';
+        labelDiv.textContent = isDone ? doneText : waitText;
+
+        card.appendChild(iconDiv);
+        card.appendChild(labelDiv);
+        container.appendChild(card);
+      }
+    }
+
+    function renderRoomState(state) {
+      currentState = state;
+      document.getElementById('header-room-code').textContent = state.room_code;
+      updateStepIndicator(state);
+
+      if (state.status === 'waiting_members') {
+        document.getElementById('wait-room-code').textContent = state.room_code;
+        document.getElementById('wait-member-count').textContent = state.member_count;
+        renderSlots('member-slots', state.member_count, '🎁', '⏳', '已加入', '等待中');
+        showView('waiting-members');
+        startPolling();
+        return;
+      }
+
+      if (state.status === 'collecting_colors') {
+        if (!state.has_submitted) {
+          showView('color-setup');
+          stopPolling();
+        } else {
+          document.getElementById('wait-submitted-count').textContent = state.submitted_count;
+          renderColorMaskedText('wait-my-color', state.my_color);
+          renderSlots('color-slots', state.submitted_count, '✅', '🎨', '已完成', '思考中');
+          showView('waiting-colors');
+          startPolling();
+        }
+        return;
+      }
+
+      if (state.status === 'ready') {
+        if (!state.has_drawn) {
+          showView('ready-draw');
+          stopPolling();
+        } else {
+          document.getElementById('result-drawn-color').textContent = state.my_drawn_color;
+          document.getElementById('result-drawn-count').textContent = state.drawn_count;
+          renderColorMaskedText('result-my-color', state.my_color);
+          showView('result');
+          if (state.drawn_count < 3) {
+            startPolling();
+          } else {
+            stopPolling();
+          }
+        }
+      }
+    }
+
+    function renderColorMaskedText(elementId, realColor) {
+      const el = document.getElementById(elementId);
+      if (!el) return;
+      el.textContent = colorMaskState[elementId] ? '••••••' : (realColor || '');
+    }
+
+    function toggleMyColorMask(elementId) {
+      colorMaskState[elementId] = !colorMaskState[elementId];
+      if (currentState) {
+        renderColorMaskedText(elementId, currentState.my_color);
+      }
+    }
+
+    function fillSuggestion(colorName) {
+      const input = document.getElementById('input-color');
+      input.value = colorName;
+      updateCharCount();
+      input.focus();
+    }
+
+    function updateCharCount() {
+      const input = document.getElementById('input-color');
+      document.getElementById('color-char-count').textContent = `${input.value.trim().length} / 20`;
+    }
+
