@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>匿名交換禮物抽籤</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;900&display=swap" rel="stylesheet" />
+  <style>
+    body {
+      font-family: 'Noto Sans TC', -apple-system, BlinkMacSystemFont, sans-serif;
+      background: radial-gradient(circle at top, #fff5eb 0%, #fdeee6 55%, #fae3dc 100%);
+      -webkit-tap-highlight-color: transparent;
+    }
+    @keyframes floatGift {
+      0%, 100% { transform: translateY(0px) rotate(0deg); }
+      50% { transform: translateY(-8px) rotate(2deg); }
+    }
+    @keyframes shakeGift {
+      0%, 100% { transform: rotate(0deg) scale(1); }
+      20% { transform: rotate(-12deg) scale(1.08); }
+      40% { transform: rotate(12deg) scale(1.12); }
+      60% { transform: rotate(-10deg) scale(1.12); }
+      80% { transform: rotate(10deg) scale(1.08); }
+    }
+    @keyframes popIn {
+      0% { opacity: 0; transform: scale(0.85) translateY(10px); }
+      100% { opacity: 1; transform: scale(1) translateY(0); }
+    }
+    .animate-float { animation: floatGift 2.8s ease-in-out infinite; }
+    .animate-shake { animation: shakeGift 0.45s ease-in-out infinite; }
+    .animate-pop { animation: popIn 0.45s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+  </style>
+</head>
+<body class="min-h-dvh text-stone-800 flex flex-col items-center">
+
+  <!-- 頂部導覽列（進入房間後顯示） -->
+  <header id="room-header" class="hidden w-full max-w-md sticky top-0 z-30 px-4 pt-3 pb-2 bg-[#fff5eb]/90 backdrop-blur-md border-b border-rose-100">
+    <div class="flex items-center justify-between">
+      <div class="flex items-center gap-2">
+        <span class="text-xl">🎁</span>
+        <div>
+          <div class="text-[11px] text-stone-500 leading-none">房間代碼</div>
+          <div id="header-room-code" class="font-black tracking-widest text-rose-600 text-base leading-tight">------</div>
+        </div>
+      </div>
+      <div class="flex items-center gap-2">
+        <button onclick="openTokenModal()" class="px-3 py-1.5 rounded-full bg-amber-100 text-amber-900 text-xs font-bold active:scale-95 transition">
+          🔐 私人憑證
+        </button>
+        <button onclick="goHomeView()" class="px-2.5 py-1.5 rounded-full bg-white border border-stone-200 text-stone-600 text-xs font-bold active:scale-95 transition">
+          首頁
+        </button>
+      </div>
+    </div>
+
+    <!-- 三步驟進度條 -->
+    <div class="grid grid-cols-3 gap-1.5 mt-2.5 text-[11px] font-bold text-center">
+      <div id="step-1" class="py-1 rounded-full bg-stone-200 text-stone-500">1. 加入房間</div>
+      <div id="step-2" class="py-1 rounded-full bg-stone-200 text-stone-500">2. 設定顏色</div>
+      <div id="step-3" class="py-1 rounded-full bg-stone-200 text-stone-500">3. 匿名抽籤</div>
+    </div>
+  </header>
+
+  <!-- 主內容容器 -->
+  <main class="w-full max-w-md flex-1 px-4 py-6 flex flex-col justify-center">
+
+    <!-- 未設定 Supabase 金鑰提醒 -->
+    <div id="config-warning" class="hidden mb-4 p-4 rounded-2xl bg-red-50 border-2 border-red-200 text-red-800 text-sm">
+      <div class="font-bold mb-1">⚠️ 尚未填入 Supabase 連線設定</div>
+      <p class="text-xs leading-relaxed">請開啟 <code>index.html</code>，將最上方的 <code>SUPABASE_URL</code> 與 <code>SUPABASE_ANON_KEY</code> 替換成你的 Supabase 專案金鑰後重新整理。</p>
+    </div>
+
+    <!-- 錯誤 / 提示訊息列 -->
+    <div id="alert-box" class="hidden mb-4 p-3.5 rounded-2xl text-sm font-medium animate-pop"></div>
+
+    <!-- ==================== 1. 首頁 ==================== -->
+    <section id="view-home" class="space-y-5 animate-pop">
+      <div class="text-center pt-2">
+        <div class="inline-flex items-center justify-center w-20 h-20 rounded-3xl bg-white shadow-md border border-rose-100 text-5xl mb-4 animate-float">
+          🎁
+        </div>
+        <h1 class="text-2xl font-black text-stone-800 tracking-tight">匿名交換禮物抽籤</h1>
+        <p class="text-sm text-stone-500 mt-1.5">三人專屬・完全匿名・神秘顏色配對</p>
+      </div>
+
+      <!-- 若手機已有上次進行中的房間，顯示快速返回卡 -->
+      <div id="resume-card" class="hidden bg-gradient-to-r from-amber-50 to-orange-50 border-2 border-amber-200 rounded-3xl p-4 shadow-sm">
+        <div class="flex items-center justify-between gap-3">
+          <div>
+            <div class="text-xs font-bold text-amber-700">✨ 偵測到進行中的房間</div>
+            <div class="text-lg font-black tracking-widest text-stone-800 mt-0.5" id="resume-room-code">------</div>
+          </div>
+          <button onclick="resumeSavedRoom()" class="px-4 py-2.5 rounded-2xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-sm shadow active:scale-95 transition">
+            回到房間 →
+          </button>
+        </div>
+      </div>
+
+      <!-- 規則亮點卡 -->
+      <div class="bg-white/90 rounded-3xl p-5 shadow-sm border border-rose-100 space-y-2.5 text-sm text-stone-600">
+        <div class="font-bold text-stone-800 flex items-center gap-1.5">
+          <span>🎄</span> 怎麼玩？
+        </div>
+        <ul class="space-y-2 text-xs leading-relaxed">
+          <li class="flex gap-2"><span>1️⃣</span><span>三人加入同一房間，各自秘密輸入一個禮物顏色。</span></li>
+          <li class="flex gap-2"><span>2️⃣</span><span>三人完成後，系統在伺服器端秘密完成 3 人循環配對。</span></li>
+          <li class="flex gap-2"><span>3️⃣</span><span>每人只會抽到別人的顏色，<strong>絕不抽到自己、不公開主人</strong>。</span></li>
+        </ul>
+      </div>
+
+      <!-- 主要按鈕 -->
+      <div class="space-y-3">
+        <button id="btn-create-room" onclick="handleCreateRoom()" class="w-full py-4 rounded-2xl bg-gradient-to-r from-rose-500 to-red-500 text-white font-bold text-base shadow-lg shadow-rose-200 active:scale-[0.98] transition flex items-center justify-center gap-2">
+          <span>🎀</span><span>建立新房間</span>
+        </button>
+
+        <button onclick="showView('join')" class="w-full py-4 rounded-2xl bg-white border-2 border-rose-200 text-rose-600 font-bold text-base shadow-sm active:scale-[0.98] transition flex items-center justify-center gap-2">
+          <span>🔑</span><span>輸入代碼加入房間</span>
+        </button>
+
+        <button onclick="showView('recover')" class="w-full py-3 rounded-2xl text-stone-500 font-medium text-xs hover:text-stone-700 transition">
+          換瀏覽器或清除紀錄了？用私人憑證恢復狀態
+        </button>
+      </div>
+    </section>
+
+    <!-- ==================== 2. 加入房間頁面 ==================== -->
+    <section id="view-join" class="hidden space-y-5 animate-pop">
+      <div class="bg-white rounded-3xl p-6 shadow-sm border border-rose-100 space-y-5">
+        <div class="text-center">
+          <div class="text-4xl mb-2">🔑</div>
+          <h2 class="text-xl font-black text-stone-800">加入交換禮物房間</h2>
+          <p class="text-xs text-stone-500 mt-1">輸入朋友傳給你的 6 碼房間代碼</p>
+        </div>
+
+        <div>
+          <label for="input-join-code" class="block text-xs font-bold text-stone-600 mb-1.5">房間代碼</label>
+          <input
+            id="input-join-code"
+            type="text"
+            maxlength="6"
+            autocomplete="off"
+            placeholder="例如：AB3K9P"
+            class="w-full text-center text-2xl font-black tracking-[0.28em] uppercase py-3.5 px-4 rounded-2xl border-2 border-stone-200 focus:border-rose-400 focus:outline-none bg-stone-50"
+          />
+        </div>
+
+        <button id="btn-join-submit" onclick="handleJoinRoom()" class="w-full py-4 rounded-2xl bg-gradient-to-r from-rose-500 to-red-500 text-white font-bold text-base shadow-md active:scale-[0.98] transition">
+          加入房間
+        </button>
+
+        <button onclick="showView('home')" class="w-full py-2.5 text-sm font-medium text-stone-500">
+          ← 返回首頁
+        </button>
+      </div>
+    </section>
+
+    <!-- ==================== 2B. 私人憑證恢復頁面 ==================== -->
+    <section id="view-recover" class="hidden space-y-5 animate-pop">
+      <div class="bg-white rounded-3xl p-6 shadow-sm border border-amber-200 space-y-4">
+        <div class="text-center">
+          <div class="text-4xl mb-2">🔐</div>
+          <h2 class="text-xl font-black text-stone-800">恢復個人狀態</h2>
+          <p class="text-xs text-stone-500 mt-1">輸入房間代碼與先前備份的私人憑證，即可找回原本的抽籤結果</p>
+        </div>
+
+        <div>
+          <label for="input-recover-code" class="block text-xs font-bold text-stone-600 mb-1">房間代碼</label>
+          <input id="input-recover-code" type="text" maxlength="6" placeholder="6 碼房間代碼"
+            class="w-full text-center text-lg font-black tracking-widest uppercase py-3 px-4 rounded-2xl border-2 border-stone-200 focus:border-amber-400 focus:outline-none bg-stone-50" />
+        </div>
+
+        <div>
+          <label for="input-recover-token" class="block text-xs font-bold text-stone-600 mb-1">私人憑證</label>
+          <textarea id="input-recover-token" rows="3" placeholder="貼上 64 碼私人憑證"
+            class="w-full text-xs font-mono py-3 px-3.5 rounded-2xl border-2 border-stone-200 focus:border-amber-400 focus:outline-none bg-stone-50"></textarea>
+        </div>
+
+        <button id="btn-recover-submit" onclick="handleRecoverRoom()" class="w-full py-3.5 rounded-2xl bg-amber-500 text-white font-bold text-base shadow active:scale-[0.98] transition">
+          驗證並恢復房間
+        </button>
+
+        <button onclick="showView('home')" class="w-full py-2 text-sm font-medium text-stone-500">
+          ← 返回首頁
+        </button>
+      </div>
+    </section>
+
+    <!-- ==================== 3. 等待其他成員加入頁面 ==================== -->
+    <section id="view-waiting-members" class="hidden space-y-5 animate-pop">
+      <div class="bg-white rounded-3xl p-6 shadow-sm border border-rose-100 text-center space-y-5">
+        <div>
+          <span class="inline-block px-3 py-1 rounded-full bg-rose-100 text-rose-700 text-xs font-bold mb-2">等待成員加入中</span>
+          <h2 class="text-xl font-black text-stone-800">把房間代碼分享給另外兩位朋友</h2>
+          <p class="text-xs text-stone-500 mt-1">本房間固定 3 人參與，滿 3 人後自動進入顏色設定</p>
+        </div>
+
+        <!-- 房間代碼大卡片 -->
+        <div class="bg-rose-50 border-2 border-dashed border-rose-300 rounded-2xl py-4 px-3">
+          <div class="text-xs text-rose-500 font-bold mb-1">專屬房間代碼</div>
+          <div id="wait-room-code" class="text-4xl font-black tracking-[0.22em] text-rose-600 select-all">------</div>
+        </div>
+
+        <!-- 複製按鈕群 -->
+        <div class="grid grid-cols-2 gap-2.5">
+          <button onclick="copyRoomCode()" class="py-3 rounded-xl bg-rose-500 text-white font-bold text-sm shadow active:scale-95 transition">
+            📋 複製代碼
+          </button>
+          <button onclick="copyInviteLink()" class="py-3 rounded-xl bg-amber-500 text-white font-bold text-sm shadow active:scale-95 transition">
+            🔗 複製邀請連結
+          </button>
+        </div>
+
+        <!-- 三人加入進度燈號（匿名） -->
+        <div class="pt-2">
+          <div class="text-xs font-bold text-stone-500 mb-3">
+            目前加入進度：<span id="wait-member-count" class="text-rose-600 text-base">1</span> / 3 人
+          </div>
+          <div id="member-slots" class="grid grid-cols-3 gap-2.5"></div>
+        </div>
+
+        <button onclick="syncState(true)" class="text-xs text-stone-400 underline">
+          手動重新整理狀態
+        </button>
+      </div>
+
+      <div class="bg-amber-50 border border-amber-200 rounded-2xl p-3.5 text-xs text-amber-900 leading-relaxed">
+        💡 <strong>小提醒：</strong>若你是透過 LINE 內建瀏覽器開啟，建議點右上角「🔐 私人憑證」先複製備份，避免關閉視窗後遺失個人狀態。
+      </div>
+    </section>
+
+    <!-- ==================== 4. 顏色設定頁面 ==================== -->
+    <section id="view-color-setup" class="hidden space-y-5 animate-pop">
+      <div class="bg-white rounded-3xl p-6 shadow-sm border border-rose-100 space-y-5">
+        <div class="text-center">
+          <div class="text-4xl mb-2">🎨</div>
+          <h2 class="text-xl font-black text-stone-800">設定你的專屬顏色</h2>
+          <p class="text-xs text-stone-500 mt-1">三人已到齊！請自由輸入一個你想代表自己的中文字顏色</p>
+        </div>
+
+        <div class="space-y-2">
+          <label for="input-color" class="flex justify-between text-xs font-bold text-stone-600">
+            <span>你的禮物顏色名稱</span>
+            <span id="color-char-count" class="text-stone-400 font-normal">0 / 20</span>
+          </label>
+          <input
+            id="input-color"
+            type="text"
+            maxlength="20"
+            autocomplete="off"
+            placeholder="例如：奶茶色、薰衣草紫、櫻花粉、霧霾藍"
+            class="w-full text-center text-lg font-bold py-3.5 px-4 rounded-2xl border-2 border-stone-200 focus:border-rose-400 focus:outline-none bg-stone-50"
+          />
+          <div class="flex flex-wrap gap-1.5 pt-1 justify-center">
+            <span class="text-[11px] text-stone-400 w-full text-center mb-0.5">靈感參考（可自行輸入任意名稱）：</span>
+            <button type="button" onclick="fillSuggestion('奶茶色')" class="px-2.5 py-1 rounded-full bg-stone-100 text-stone-600 text-xs hover:bg-rose-100">奶茶色</button>
+            <button type="button" onclick="fillSuggestion('薰衣草紫')" class="px-2.5 py-1 rounded-full bg-stone-100 text-stone-600 text-xs hover:bg-rose-100">薰衣草紫</button>
+            <button type="button" onclick="fillSuggestion('櫻花粉')" class="px-2.5 py-1 rounded-full bg-stone-100 text-stone-600 text-xs hover:bg-rose-100">櫻花粉</button>
+            <button type="button" onclick="fillSuggestion('霧霾藍')" class="px-2.5 py-1 rounded-full bg-stone-100 text-stone-600 text-xs hover:bg-rose-100">霧霾藍</button>
+          </div>
+        </div>
+
+        <div class="bg-rose-50 rounded-2xl p-3.5 text-xs text-rose-800 space-y-1">
+          <div>🔒 你的顏色完全保密，其他朋友看不到。</div>
+          <div>⚠️ <strong>送出後不能修改</strong>，且三個人的顏色不可重複。</div>
+        </div>
+
+        <button id="btn-submit-color" onclick="handleSubmitColor()" class="w-full py-4 rounded-2xl bg-gradient-to-r from-rose-500 to-red-500 text-white font-bold text-base shadow-lg shadow-rose-200 active:scale-[0.98] transition">
+          確認送出顏色
+        </button>
+      </div>
+    </section>
+
+    <!-- ==================== 5. 等待他人完成顏色設定頁面 ==================== -->
+    <section id="view-waiting-colors" class="hidden space-y-5 animate-pop">
+      <div class="bg-white rounded-3xl p-6 shadow-sm border border-rose-100 text-center space-y-5">
+        <div>
+          <div class="text-4xl mb-2 animate-float">⏳</div>
+          <h2 class="text-xl font-black text-stone-800">你已完成顏色設定！</h2>
+          <p class="text-xs text-stone-500 mt-1">正在等待其他朋友輸入顏色，三人完成後會自動開放抽籤</p>
+        </div>
+
+        <!-- 自己的提交狀態（預設遮罩防旁人偷看） -->
+        <div class="bg-stone-50 border border-stone-200 rounded-2xl p-4">
+          <div class="text-xs text-stone-500 mb-1">你提交的顏色（僅你自己可見）</div>
+          <div class="flex items-center justify-center gap-2">
+            <span id="wait-my-color" class="text-lg font-black text-stone-800">••••••</span>
+            <button type="button" onclick="toggleMyColorMask('wait-my-color')" class="text-xs px-2 py-1 rounded-lg bg-white border border-stone-200 text-stone-600">
+              👁️ 顯示
+            </button>
+          </div>
+        </div>
+
+        <!-- 三人完成進度（完全匿名） -->
+        <div>
+          <div class="text-xs font-bold text-stone-500 mb-3">
+            顏色設定進度：<span id="wait-submitted-count" class="text-emerald-600 text-base">1</span> / 3 人已完成
+          </div>
+          <div id="color-slots" class="grid grid-cols-3 gap-2.5"></div>
+        </div>
+
+        <button onclick="syncState(true)" class="text-xs text-stone-400 underline">
+          手動重新整理狀態
+        </button>
+      </div>
+    </section>
+
+    <!-- ==================== 6. 抽籤頁面（尚未抽籤） ==================== -->
+    <section id="view-ready-draw" class="hidden space-y-5 animate-pop">
+      <div class="bg-white rounded-3xl p-7 shadow-md border-2 border-rose-200 text-center space-y-6">
+        <div>
+          <span class="inline-block px-3 py-1 rounded-full bg-emerald-100 text-emerald-700 text-xs font-bold mb-2">✨ 三人顏色都設定完成！</span>
+          <h2 class="text-2xl font-black text-stone-800">準備好抽你的禮物顏色了嗎？</h2>
+          <p class="text-xs text-stone-500 mt-1.5 leading-relaxed">
+            系統已在雲端完成秘密配對。<br/>
+            每個人只能抽一次，且絕對不會抽到自己的顏色！
+          </p>
+        </div>
+
+        <div class="py-4">
+          <div id="draw-gift-icon" class="text-7xl inline-block animate-float select-none">🎁</div>
+        </div>
+
+        <button id="btn-start-draw" onclick="handleDrawColor()" class="w-full py-4 rounded-2xl bg-gradient-to-r from-rose-500 via-red-500 to-amber-500 text-white font-black text-lg shadow-lg shadow-rose-200 active:scale-95 transition">
+          🎉 開始抽籤
+        </button>
+
+        <p class="text-[11px] text-stone-400">
+          提示：不用等大家同時按，每個人隨時都能自行抽籤，結果互不影響。
+        </p>
+      </div>
+    </section>
+
+    <!-- ==================== 7. 抽籤結果頁面 ==================== -->
+    <section id="view-result" class="hidden space-y-5 animate-pop">
+      <div class="bg-white rounded-3xl p-7 shadow-md border-2 border-amber-200 text-center space-y-5 relative overflow-hidden">
+        <div class="text-xs font-bold text-amber-600 tracking-wider">🎊 抽籤完成 🎊</div>
+
+        <div>
+          <p class="text-sm text-stone-500 mb-2">你要準備的交換禮物顏色是</p>
+          <div class="bg-gradient-to-br from-rose-50 via-amber-50 to-orange-50 border-2 border-rose-200 rounded-3xl py-6 px-4 shadow-inner">
+            <div id="result-drawn-color" class="text-3xl font-black text-rose-600 break-words">---</div>
+          </div>
+        </div>
+
+        <div class="bg-stone-50 rounded-2xl p-3.5 text-xs text-stone-600 space-y-1.5 text-left">
+          <div class="flex items-start gap-2"><span>🤫</span><span><strong>完全匿名：</strong>不會揭曉這個顏色是誰選的，快去挑選這個色系的禮物吧！</span></div>
+          <div class="flex items-start gap-2"><span>🔒</span><span><strong>結果已鎖定：</strong>重新整理網頁或重新登入都會維持相同結果。</span></div>
+        </div>
+
+        <!-- 可選查看自己當初填的顏色（預設隱藏防偷看） -->
+        <div class="pt-1 border-t border-stone-100 flex items-center justify-between text-xs text-stone-500">
+          <span>我當初設定的顏色：<strong id="result-my-color" class="text-stone-700">••••••</strong></span>
+          <button type="button" onclick="toggleMyColorMask('result-my-color')" class="px-2.5 py-1 rounded-lg bg-stone-100 text-stone-600 font-medium">
+            👁️ 顯示
+          </button>
+        </div>
+
+        <div class="text-xs text-stone-400">
+          目前已有 <span id="result-drawn-count" class="font-bold text-stone-600">1</span> / 3 位成員完成抽籤
+        </div>
+
+        <button onclick="openTokenModal()" class="w-full py-3 rounded-2xl bg-amber-100 text-amber-900 font-bold text-sm active:scale-95 transition">
+          🔐 備份我的私人憑證（換手機也能找回結果）
+        </button>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- ==================== 私人憑證備份 Modal ==================== -->
+  <div id="token-modal" class="hidden fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-4">
+    <div class="bg-white w-full max-w-md rounded-3xl p-6 space-y-4 shadow-2xl animate-pop">
+      <div class="flex items-center justify-between">
+        <h3 class="text-lg font-black text-stone-800">🔐 你的私人憑證</h3>
+        <button onclick="closeTokenModal()" class="w-8 h-8 rounded-full bg-stone-100 text-stone-600 font-bold">✕</button>
+      </div>
+
+      <p class="text-xs text-stone-500 leading-relaxed">
+        這組憑證是你在這個房間的唯一身分鑰匙，<strong>請勿分享給另外兩位朋友</strong>！你可以複製「專屬恢復連結」傳給自己的記事本，換瀏覽器也能一鍵恢復。
+      </p>
+
+      <div class="bg-stone-50 border border-stone-200 rounded-2xl p-3 space-y-2">
+        <div class="text-[11px] font-bold text-stone-500">房間代碼</div>
+        <div id="modal-room-code" class="text-base font-black tracking-widest text-rose-600">------</div>
+        <div class="text-[11px] font-bold text-stone-500 pt-1">私人憑證（64 碼）</div>
+        <div id="modal-token" class="text-[11px] font-mono break-all text-stone-700 select-all bg-white p-2 rounded-xl border border-stone-200"></div>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2.5">
+        <button onclick="copyRecoveryLink()" class="py-3 rounded-xl b
